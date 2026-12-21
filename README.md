@@ -43,6 +43,7 @@ This plugin enables Tabularis to connect to Db2 through **ODBC**, browse schemas
 - [Installation](#installation)
   - [From the Tabularium registry](#from-the-tabularium-registry)
   - [Manual Installation (alternative)](#manual-installation-alternative)
+- [Connecting to Db2 for i](#connecting-to-db2-for-i)
 - [How It Works](#how-it-works)
 - [Supported Operations](#supported-operations)
 - [Building from Source](#building-from-source)
@@ -138,6 +139,26 @@ search for **Db2**, and install.
    | **Windows** | `%APPDATA%\tabularis\plugins\drivers\db2\` |
 
 4. Restart Tabularis.
+
+## Connecting to Db2 for i
+
+Set **ODBC Driver Name** in the Db2 plugin settings to `IBM i Access ODBC Driver`
+or its [registered alias](https://www.ibm.com/support/pages/odbc-connection-strings).
+If you previously added `System=...` to **Extra Connection Properties**, remove
+it to use different hosts. An explicit `System` still applies to every profile.
+
+Enter the IBM i system name or IP address in **Host** for each connection.
+The plugin sends it as `System`. You can leave **Port** blank because the
+Access driver selects the service port. **Security Mode** set to `ssl` sends
+`SSL=1`. Use **Database Name** for an optional [relational database name](https://www.ibm.com/docs/en/i/7.4.0?topic=details-connection-string-keywords)
+(RDB), and enter the username and password in their own fields.
+
+To import a connection, use a URI such as `db2://user@dev.example.com/MYRDB`.
+The URI host supplies `System`. Tabularis requires a database in the URI and
+ignores `?system=`. The import field does not accept raw ODBC strings, and a
+DSN entered as **Database Name** is treated as an RDB name.
+
+This mapping covers connection setup. Catalog queries still target Db2 LUW.
 
 ## How It Works
 
