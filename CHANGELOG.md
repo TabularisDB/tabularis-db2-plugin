@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-21
+
+### Fixed
+
+- IBM i Access ODBC now uses each profile's **Host** as `System`, fixing
+  `Missing system name needed for connection` (SQLSTATE HY000). The driver
+  selects the service port and uses `SSL=1` when SSL is enabled. To connect
+  to different systems, remove any global `System=...` override from
+  **Extra Connection Properties** (#52, fixes #44).
+
+### Dependencies
+
+- Update Serde to 1.0.230 (#50) and the EXPLAIN parser's development
+  dependencies Vitest to 5.1.2 (#46) and `@types/node` to 26.6.12 (#51).
+
 ## [0.1.3] - 2026-12-08
 
 ### Security
