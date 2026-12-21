@@ -207,25 +207,72 @@ fn connection_string_value(value: &str) -> String {
     }
 }
 
+/// Registered names for the IBM i Access driver, including its Windows aliases.
+fn is_ibm_i_access(driver: &str) -> bool {
+    [
+        "IBM i Access ODBC Driver",
+        "IBM i Access ODBC Driver 64-bit",
+        "iSeries Access ODBC Driver",
+        "Client Access ODBC Driver (32-bit)",
+    ]
+    .iter()
+    .any(|name| driver.eq_ignore_ascii_case(name))
+}
+
+/// Keep an explicit System from existing installations. A semicolon inside a
+/// braced value does not start a property, and `}}` is a literal closing brace.
+fn has_system_property(mut extra: &str) -> bool {
+    while let Some((key, value)) = extra.trim_start_matches([';', ' ']).split_once('=') {
+        if key.trim().eq_ignore_ascii_case("System") {
+            return true;
+        }
+        let mut rest = value.trim_start().chars();
+        if rest.as_str().starts_with('{') {
+            while let Some(ch) = rest.next() {
+                if ch == '}' {
+                    if !rest.as_str().starts_with('}') {
+                        break;
+                    }
+                    rest.next();
+                }
+            }
+        }
+        extra = rest.as_str().split_once(';').map_or("", |(_, tail)| tail);
+    }
+    false
+}
+
 pub fn build_connection_string(params: &ConnectionParams, settings: &PluginSettings) -> String {
-    let mut parts = vec![format!(
-        "Driver={{{}}}",
-        settings
-            .driver_name
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or("IBM DB2 ODBC DRIVER")
-    )];
+    let driver = settings
+        .driver_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("IBM DB2 ODBC DRIVER");
+    let ibm_i = is_ibm_i_access(driver);
+    let extra = settings
+        .extra_properties
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .trim_matches(';');
+    let mut parts = vec![format!("Driver={{{driver}}}")];
 
     if let Some(host) = params.host.as_deref().filter(|value| !value.is_empty()) {
-        parts.push(format!("Hostname={}", connection_string_value(host)));
+        if !ibm_i {
+            parts.push(format!("Hostname={}", connection_string_value(host)));
+        } else if !has_system_property(extra) {
+            parts.push(format!("System={}", connection_string_value(host)));
+        }
     }
-    parts.push(format!("Port={}", params.port.unwrap_or(50000)));
-    parts.push("Protocol=TCPIP".to_string());
-    parts.push(format!(
-        "Database={}",
-        connection_string_value(params.database.primary())
-    ));
+    if !ibm_i {
+        parts.push(format!("Port={}", params.port.unwrap_or(50000)));
+        parts.push("Protocol=TCPIP".to_string());
+    }
+    let database = params.database.primary();
+    if !ibm_i || !database.is_empty() {
+        parts.push(format!("Database={}", connection_string_value(database)));
+    }
 
     if let Some(username) = &params.username {
         parts.push(format!("Uid={}", connection_string_value(username)));
@@ -240,16 +287,11 @@ pub fn build_connection_string(params: &ConnectionParams, settings: &PluginSetti
         .or(params.ssl_mode.as_deref())
         .unwrap_or("none");
     if matches!(security, "ssl" | "SSL" | "require") {
-        parts.push("Security=SSL".to_string());
+        parts.push(if ibm_i { "SSL=1" } else { "Security=SSL" }.to_string());
     }
 
-    if let Some(extra) = settings
-        .extra_properties
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        parts.push(extra.trim_matches(';').to_string());
+    if !extra.is_empty() {
+        parts.push(extra.to_string());
     }
 
     parts.join(";")
@@ -700,6 +742,8 @@ fn fetch_text_rows(
 
 #[cfg(test)]
 mod tests {
+    mod ibm_i;
+
     use super::{build_connection_string, connection_string_value};
     use crate::models::{ConnectionParams, DatabaseSelection, PluginSettings};
 
