@@ -221,6 +221,9 @@ The code is intentionally split by responsibility:
 | `get_table_ddl` | Rebuilds the `CREATE TABLE` of an existing table from the catalog, with its indexes and comments, for table export and database dumps |
 | `drop_index` | Drops an index of the table, in whichever schema the index lives |
 | `drop_foreign_key` | Drops a foreign key of the table (`ALTER TABLE ... DROP FOREIGN KEY`) |
+| `list_server_sessions` | Lists active and idle Db2 LUW connections via `MON_GET_CONNECTION` and `MON_GET_ACTIVITY` (requires `EXECUTE` on the monitor functions or `DATAACCESS` / `DBADM` / `SQLADM` authority) |
+| `terminate_server_session` | Terminates a Db2 LUW connection via `SYSPROC.ADMIN_CMD('FORCE APPLICATION (...)')` (requires `SYSADM`, `SYSCTRL`, or `SYSMAINT` authority) |
+| `list_server_session_waits` | Lists lock-wait chains via `MON_GET_APPL_LOCKWAIT` (Db2 LUW only; returns `unsupported` on IBM i) |
 
 ## Building from Source
 

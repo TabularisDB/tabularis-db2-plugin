@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Server Sessions and Blocking Chains support for Db2 LUW
+  (`list_server_sessions`, `terminate_server_session`, and
+  `list_server_session_waits`).
+
 ## [0.1.4] - 2026-12-21
 
 ### Fixed
