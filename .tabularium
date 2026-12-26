@@ -249,7 +249,10 @@
     "create_foreign_keys": true,
     "no_connection_required": false,
     "manage_tables": true,
-    "readonly": false
+    "readonly": false,
+    "server_sessions": true,
+    "server_session_cancel": false,
+    "server_session_blocking_chains": true
   },
   "explain_parsers": [
     {

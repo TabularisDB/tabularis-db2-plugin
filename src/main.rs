@@ -7,7 +7,7 @@ mod utils;
 
 use client::Session;
 use error::PluginResult;
-use handlers::{crud, ddl, explain, metadata, query};
+use handlers::{crud, ddl, explain, metadata, query, sessions};
 use models::{ColumnDefinition, ConnectionParams, PluginSettings};
 use rpc::{RpcError, RpcResult};
 use serde::Serialize;
@@ -445,6 +445,38 @@ fn dispatch(method: &str, request: &Request) -> RpcResult {
             )
         }
 
+        // -- Server sessions -------------------------------------------------
+        "list_server_sessions" => {
+            if client::is_ibm_i_driver(request.settings) {
+                return Err(RpcError::database(
+                    "Server sessions are only supported on Db2 LUW (not IBM i)",
+                ));
+            }
+            reply(sessions::list_server_sessions(&request.session()?))
+        }
+        "terminate_server_session" => {
+            let raw_id = request.required(&["session_id"])?;
+            let handle =
+                sessions::parse_application_handle(raw_id).map_err(RpcError::invalid_params)?;
+            if client::is_ibm_i_driver(request.settings) {
+                return Err(RpcError::database(
+                    "Server sessions are only supported on Db2 LUW (not IBM i)",
+                ));
+            }
+            let session = request.session()?;
+            reply(sessions::terminate_server_session(&session, handle).map(|()| Value::Null))
+        }
+        "list_server_session_waits" => {
+            if client::is_ibm_i_driver(request.settings) {
+                let result = models::ServerSessionWaitsResult::unsupported();
+                return serde_json::to_value(result)
+                    .map_err(|error| RpcError::database(error.to_string()));
+            }
+            let session = request.session()?;
+            let result = sessions::list_server_session_waits(&session);
+            serde_json::to_value(result).map_err(|error| RpcError::database(error.to_string()))
+        }
+
         _ => Err(RpcError::method_not_found(method)),
     }
 }
@@ -598,5 +630,60 @@ mod tests {
         let error = run("get_tables", json!({ "params": other_driver })).unwrap_err();
         assert_eq!(error.code, -32602);
         assert_eq!(error.message, "Unsupported driver 'postgres'");
+
+        let error = run(
+            "terminate_server_session",
+            json!({ "params": connection() }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, -32602);
+
+        let error = run(
+            "terminate_server_session",
+            json!({ "params": connection(), "session_id": "0" }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, -32602);
+        assert!(error.message.contains("Invalid Db2 session_id"));
+
+        let error = run(
+            "terminate_server_session",
+            json!({ "params": connection(), "session_id": "42; DROP TABLE t" }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, -32602);
+        assert!(error.message.contains("Invalid Db2 session_id"));
+
+        let error = run(
+            "cancel_server_session",
+            json!({ "params": connection(), "session_id": "42" }),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, -32601);
+
+        let ibmi_settings = PluginSettings {
+            driver_name: Some("IBM i Access ODBC Driver".to_string()),
+            ..PluginSettings::default()
+        };
+        let ibmi_list = dispatch(
+            "list_server_sessions",
+            &Request {
+                params: &json!({ "params": connection() }),
+                settings: &ibmi_settings,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(ibmi_list.code, -32000);
+        assert!(ibmi_list.message.contains("Db2 LUW"));
+
+        let ibmi_waits = dispatch(
+            "list_server_session_waits",
+            &Request {
+                params: &json!({ "params": connection() }),
+                settings: &ibmi_settings,
+            },
+        )
+        .unwrap();
+        assert_eq!(ibmi_waits, json!({ "status": "unsupported", "waits": [] }));
     }
 }

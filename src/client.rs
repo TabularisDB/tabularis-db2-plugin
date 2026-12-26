@@ -219,6 +219,15 @@ fn is_ibm_i_access(driver: &str) -> bool {
     .any(|name| driver.eq_ignore_ascii_case(name))
 }
 
+pub fn is_ibm_i_driver(settings: &PluginSettings) -> bool {
+    settings
+        .driver_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .is_some_and(is_ibm_i_access)
+}
+
 /// Keep an explicit System from existing installations. A semicolon inside a
 /// braced value does not start a property, and `}}` is a literal closing brace.
 fn has_system_property(mut extra: &str) -> bool {

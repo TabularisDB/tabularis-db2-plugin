@@ -5023,3 +5023,189 @@ fn test_bad_connection() {
     let resp = p.call("test_connection", json!({ "params": params }));
     assert_eq!(resp["error"]["code"], json!(-32602), "{resp}");
 }
+
+#[test]
+fn test_server_sessions_list_and_waits_smoke() {
+    require_db2!();
+    let mut p = Plugin::spawn();
+
+    let sessions = p
+        .call_ok("list_server_sessions", p.base_params())
+        .as_array()
+        .expect("list_server_sessions array")
+        .clone();
+    assert!(
+        !sessions.is_empty(),
+        "expected at least the current session"
+    );
+
+    let current: Vec<&Value> = sessions
+        .iter()
+        .filter(|s| s["is_current"] == json!(true))
+        .collect();
+    assert_eq!(
+        current.len(),
+        1,
+        "expected exactly one is_current session: {sessions:?}"
+    );
+    assert!(current[0]["id"]
+        .as_str()
+        .and_then(|id| id.parse::<u64>().ok())
+        .is_some_and(|n| n > 0));
+    assert!(!current[0]["user"].as_str().unwrap_or("").is_empty());
+
+    let waits = p.call_ok("list_server_session_waits", p.base_params());
+    assert_eq!(waits["status"], json!("available"), "{waits}");
+    assert!(waits["waits"].is_array(), "{waits}");
+
+    let cancel = p.call(
+        "cancel_server_session",
+        json!({ "params": conn_params(), "session_id": current[0]["id"] }),
+    );
+    assert_eq!(cancel["error"]["code"], json!(-32601), "{cancel}");
+}
+
+#[test]
+fn test_server_sessions_lock_wait_and_terminate() {
+    require_db2!();
+    use odbc_api::{ConnectionOptions, Cursor, Environment};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let mut p = Plugin::spawn();
+    let _ = p.query("DROP TABLE TEST_SCHEMA.SESSION_LOCK_TEST", Value::Null, 1);
+    p.query_ok(
+        "CREATE TABLE TEST_SCHEMA.SESSION_LOCK_TEST (ID INT NOT NULL PRIMARY KEY, VAL INT)",
+        Value::Null,
+        1,
+    );
+    p.query_ok(
+        "INSERT INTO TEST_SCHEMA.SESSION_LOCK_TEST VALUES (1, 1)",
+        Value::Null,
+        1,
+    );
+
+    let host = std::env::var("DB2_HOST").unwrap_or_else(|_| "localhost".into());
+    let port = std::env::var("DB2_PORT").unwrap_or_else(|_| "50000".into());
+    let database = std::env::var("DB2_DATABASE").unwrap_or_else(|_| "TESTDB".into());
+    let user = std::env::var("DB2_USER").unwrap_or_else(|_| "db2inst1".into());
+    let password = std::env::var("DB2_PASSWORD").unwrap_or_else(|_| "db2test123".into());
+    let conn_str = format!(
+        "Driver={{{}}};Hostname={host};Port={port};Protocol=TCPIP;Database={database};Uid={user};Pwd={password}",
+        driver_name()
+    );
+
+    let fetch_handle = |conn: &odbc_api::Connection<'_>| -> String {
+        let mut cursor = conn
+            .execute("VALUES MON_GET_APPLICATION_HANDLE()", (), None)
+            .expect("query handle")
+            .expect("handle cursor");
+        let mut row = cursor.next_row().expect("fetch row").expect("one row");
+        let mut handle = 0i64;
+        row.get_data(1, &mut handle).expect("read handle");
+        handle.to_string()
+    };
+
+    let env = Environment::new().expect("odbc env");
+    let blocker = env
+        .connect_with_connection_string(&conn_str, ConnectionOptions::default())
+        .expect("blocker connect");
+    blocker.set_autocommit(false).expect("autocommit off");
+    let blocker_id = fetch_handle(&blocker);
+    blocker
+        .execute(
+            "UPDATE TEST_SCHEMA.SESSION_LOCK_TEST SET VAL = 2 WHERE ID = 1",
+            (),
+            None,
+        )
+        .expect("blocker update");
+
+    let (tx, rx) = mpsc::channel::<String>();
+    let waiter_conn_str = conn_str.clone();
+    let waiter_thread = std::thread::spawn(move || {
+        let env = Environment::new().expect("waiter env");
+        let waiter = env
+            .connect_with_connection_string(&waiter_conn_str, ConnectionOptions::default())
+            .expect("waiter connect");
+        waiter.set_autocommit(false).expect("waiter autocommit off");
+        let mut cursor = waiter
+            .execute("VALUES MON_GET_APPLICATION_HANDLE()", (), None)
+            .expect("waiter handle")
+            .expect("waiter cursor");
+        let mut row = cursor.next_row().expect("fetch").expect("row");
+        let mut handle = 0i64;
+        row.get_data(1, &mut handle).expect("read");
+        drop(cursor);
+        let waiter_id = handle.to_string();
+        let _ = tx.send(waiter_id);
+        let _ = waiter.execute(
+            "UPDATE TEST_SCHEMA.SESSION_LOCK_TEST SET VAL = 3 WHERE ID = 1",
+            (),
+            None,
+        );
+    });
+
+    let waiter_id = rx
+        .recv_timeout(Duration::from_secs(15))
+        .expect("waiter handle");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut saw_edge = false;
+    while Instant::now() < deadline {
+        let waits = p.call_ok("list_server_session_waits", p.base_params());
+        if waits["status"] == json!("available")
+            && waits["waits"].as_array().is_some_and(|edges| {
+                edges.iter().any(|edge| {
+                    edge["waiting_session_id"] == json!(waiter_id)
+                        && edge["blocking_session_id"] == json!(blocker_id)
+                })
+            })
+        {
+            saw_edge = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(saw_edge, "expected wait edge ({waiter_id} -> {blocker_id})");
+
+    let sessions = p
+        .call_ok("list_server_sessions", p.base_params())
+        .as_array()
+        .expect("sessions")
+        .clone();
+    let blocker_row = sessions
+        .iter()
+        .find(|s| s["id"] == json!(blocker_id))
+        .expect("idle blocker must appear in list");
+    assert!(blocker_row["command"].is_null(), "{blocker_row}");
+    assert!(blocker_row["query"].is_null(), "{blocker_row}");
+
+    let _ = p.call_ok(
+        "terminate_server_session",
+        json!({ "params": conn_params(), "session_id": waiter_id }),
+    );
+
+    let gone_deadline = Instant::now() + Duration::from_secs(15);
+    let mut waiter_gone = false;
+    while Instant::now() < gone_deadline {
+        let sessions = p
+            .call_ok("list_server_sessions", p.base_params())
+            .as_array()
+            .expect("sessions")
+            .clone();
+        if !sessions.iter().any(|s| s["id"] == json!(waiter_id)) {
+            waiter_gone = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        waiter_gone,
+        "terminated session {waiter_id} did not disappear"
+    );
+
+    let _ = blocker.rollback();
+    drop(blocker);
+    let _ = waiter_thread.join();
+    let _ = p.query("DROP TABLE TEST_SCHEMA.SESSION_LOCK_TEST", Value::Null, 1);
+}
